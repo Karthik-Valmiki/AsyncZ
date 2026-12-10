@@ -83,3 +83,10 @@ class DLQResponse(BaseModel):
 
     count: int
     jobs: list[DLQJobEntry]
+
+
+class JobListResponse(BaseModel):
+    """Response for GET /jobs."""
+
+    count: int
+    jobs: list[JobStatusResponse]

@@ -45,6 +45,22 @@ async def enqueue_job(job_id: str) -> None:
 async def ping_redis() -> bool:
     """Returns True if Redis responds to PING."""
     try:
+        if arq_redis is None:
+            return False
         return await arq_redis.ping()
     except Exception:
         return False
+
+
+async def get_dlq_entries(key: str) -> list[bytes]:
+    """Read all entries from the DLQ list, initializing the pool if needed."""
+    if arq_redis is None:
+        await init_arq_redis()
+    return await arq_redis.lrange(key, 0, -1)
+
+
+async def get_dlq_length(key: str) -> int:
+    """Return current DLQ list length, or -1 if unavailable."""
+    if arq_redis is None:
+        return -1
+    return await arq_redis.llen(key)

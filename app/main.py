@@ -19,18 +19,29 @@ import uuid
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import FastAPI, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db, engine, Base
 from app.models import Job
-from app.redis_client import enqueue_job, ping_redis, init_arq_redis, close_arq_redis, arq_redis
+from app.redis_client import (
+    enqueue_job,
+    ping_redis,
+    init_arq_redis,
+    close_arq_redis,
+    get_dlq_entries,
+    get_dlq_length,
+)
 from app.schemas import (
     JobCreateRequest,
     JobCreateResponse,
+    JobListResponse,
     JobStatusResponse,
     HealthResponse,
     DLQResponse,
@@ -49,6 +60,8 @@ DLQ_KEY = "asyncz:dlq"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
+        # Serialize schema creation across concurrent Uvicorn workers
+        await conn.execute(text("SELECT pg_advisory_xact_lock(726384910)"))
         await conn.run_sync(Base.metadata.create_all)
     await init_arq_redis()
     logger.info("AsyncZ API started.")
@@ -63,6 +76,60 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+@app.get("/", include_in_schema=False)
+async def serve_frontend() -> FileResponse:
+    """Serve the AsyncZ web workspace."""
+    index_path = FRONTEND_DIR / "index.html"
+    if not index_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Frontend not found.")
+    return FileResponse(index_path)
+
+
+@app.get(
+    "/jobs",
+    response_model=JobListResponse,
+    summary="List recent jobs",
+)
+async def list_jobs(
+    status_filter: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+) -> JobListResponse:
+    """Returns recent jobs ordered newest first, optionally filtered by status."""
+    stmt = select(Job).order_by(Job.created_at.desc()).limit(limit)
+    if status_filter:
+        stmt = (
+            select(Job)
+            .where(Job.status == status_filter)
+            .order_by(Job.created_at.desc())
+            .limit(limit)
+        )
+    result = await db.execute(stmt)
+    rows = result.scalars().all()
+    jobs = [
+        JobStatusResponse(
+            job_id=job.id,
+            status=job.status,
+            payload=job.payload,
+            retry_count=job.retry_count,
+            max_retries=job.max_retries,
+            created_at=job.created_at,
+            updated_at=job.updated_at,
+            started_at=job.started_at,
+            completed_at=job.completed_at,
+            last_error=job.last_error,
+            worker_id=job.worker_id,
+            heartbeat_at=job.heartbeat_at,
+        )
+        for job in rows
+    ]
+    return JobListResponse(count=len(jobs), jobs=jobs)
 
 
 @app.post(
@@ -182,7 +249,7 @@ async def get_dlq() -> DLQResponse:
     Returns jobs that permanently failed after exhausting all retries.
     The DLQ is stored in Redis and capped at 1,000 entries.
     """
-    raw_entries: list[bytes] = await arq_redis.lrange(DLQ_KEY, 0, -1)
+    raw_entries: list[bytes] = await get_dlq_entries(DLQ_KEY)
 
     jobs: list[DLQJobEntry] = []
     for raw in raw_entries:
@@ -224,7 +291,7 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> HealthResponse:
     redis_status = "ok" if redis_ok else "error"
 
     try:
-        dlq_length = await arq_redis.llen(DLQ_KEY)
+        dlq_length = await get_dlq_length(DLQ_KEY)
     except Exception:
         dlq_length = -1
 
