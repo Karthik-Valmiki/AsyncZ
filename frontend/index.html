@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Request Compiler</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+
+<body>
+  <!-- Ambient Light Washes -->
+  <div class="ambient-field" aria-hidden="true">
+    <div class="ambient-blur ambient-blur--one"></div>
+    <div class="ambient-blur ambient-blur--two"></div>
+    <div class="ambient-blur ambient-blur--three"></div>
+  </div>
+
+  <!-- Top Compiler Navigation Bar (Logo Removed) -->
+  <header class="topbar-wrap">
+    <nav class="topbar" aria-label="Primary navigation">
+      <div class="nav-pill-track" id="top-nav-track" role="tablist" aria-label="Compiler views">
+        <div class="seg-thumb seg-thumb--dark" id="top-nav-thumb" aria-hidden="true"></div>
+        <button type="button" class="nav-pill-btn is-active" data-nav="workspace" role="tab"
+          aria-selected="true">Compiler</button>
+        <button type="button" class="nav-pill-btn" data-nav="activity" role="tab" aria-selected="false">
+          <span>History</span>
+          <span class="nav-count tabular-nums" id="nav-count-all">0</span>
+        </button>
+        <button type="button" class="nav-pill-btn" data-nav="review" role="tab" aria-selected="false">
+          <span>Needs Review</span>
+          <span class="nav-count tabular-nums" id="nav-count-review" hidden>0</span>
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" class="btn-glass" id="goto-activity-btn">History</button>
+        <button type="button" class="btn-black" id="top-new-btn">New Request</button>
+      </div>
+    </nav>
+  </header>
+
+  <main class="shell">
+    <!-- VIEW 1: COMPILER WORKBENCH (Full-Width Single IDE Pane) -->
+    <section class="view is-active" id="view-workspace" aria-labelledby="composer-heading">
+      <div class="compiler-shell">
+        <div class="glass-card compiler-card">
+          <!-- Compiler Top Header -->
+          <div class="card-head-split compiler-head">
+            <div class="compiler-title-group">
+              <h1 id="composer-heading" class="card-title">Request Compiler</h1>
+              <span class="compiler-status-badge" id="workspace-summary">Ready to compile</span>
+            </div>
+            <div class="head-nav-actions">
+              <span class="compiler-meta-tag">v1.0</span>
+            </div>
+          </div>
+
+          <!-- Target / Preset Language Tabs -->
+          <div class="compiler-tabs-bar">
+            <span class="field-label">Target</span>
+            <div class="preset-pills" id="preset-group" role="radiogroup" aria-label="Request type">
+              <button type="button" class="preset-pill is-active" data-preset="email" role="radio"
+                aria-checked="true">Send Update</button>
+              <button type="button" class="preset-pill" data-preset="report" role="radio" aria-checked="false">Create
+                Summary</button>
+              <button type="button" class="preset-pill" data-preset="file" role="radio" aria-checked="false">Process
+                File</button>
+              <button type="button" class="preset-pill" data-preset="custom" role="radio"
+                aria-checked="false">Custom</button>
+            </div>
+          </div>
+
+          <form id="request-form" class="composer-form" novalidate>
+            <!-- Editor Input Section with Line Gutter -->
+            <div class="compiler-editor-wrap">
+              <div class="editor-gutter" aria-hidden="true">
+                <span>01</span>
+                <span>02</span>
+                <span>03</span>
+                <span>04</span>
+                <span>05</span>
+                <span>06</span>
+              </div>
+              <div class="dynamic-fields compiler-editor-fields" id="dynamic-fields">
+                <div class="field-block">
+                  <label class="field-label" id="primary-label" for="primary-input">Recipient</label>
+                  <input class="glass-input compiler-input" id="primary-input" type="text"
+                    placeholder="e.g., product-team@company.com" autocomplete="off" required />
+                </div>
+
+                <div class="field-block">
+                  <label class="field-label" id="secondary-label" for="secondary-input">Title or note</label>
+                  <input class="glass-input compiler-input" id="secondary-input" type="text"
+                    placeholder="Weekly launch recap" autocomplete="off" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Compiler Flags & Delivery Care Bar -->
+            <div class="compiler-flags-bar">
+              <div class="switch-row">
+                <div class="switch-copy">
+                  <span class="switch-title">Avoid sending twice</span>
+                  <span class="switch-desc">Idempotent execution guard</span>
+                </div>
+                <button type="button" class="ios-switch is-on" id="dedup-toggle" role="switch" aria-checked="true"
+                  aria-label="Avoid sending twice">
+                  <span class="ios-switch-knob"></span>
+                </button>
+              </div>
+
+              <div class="field-block compiler-care-block">
+                <div class="label-row">
+                  <span class="field-label">Delivery care</span>
+                  <span class="field-hint" id="care-caption">Balanced follow-through</span>
+                </div>
+                <div class="seg-track" id="care-track" role="radiogroup" aria-label="Delivery care">
+                  <div class="seg-thumb seg-thumb--dark" id="care-thumb" aria-hidden="true"></div>
+                  <button type="button" class="seg-btn" data-care="standard" role="radio"
+                    aria-checked="false">Standard</button>
+                  <button type="button" class="seg-btn is-active" data-care="careful" role="radio"
+                    aria-checked="true">Careful</button>
+                  <button type="button" class="seg-btn" data-care="persistent" role="radio"
+                    aria-checked="false">Persistent</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Compiler Footer / Run Bar -->
+            <div class="compiler-footer">
+              <div class="compiler-footer-left">
+                <div class="card-foot-nav compiler-review-pill" id="workspace-review-banner" hidden>
+                  <span class="foot-nav-copy" id="workspace-review-copy">Some requests need your review.</span>
+                  <button type="button" class="btn-black btn-black--xs" id="goto-review-btn">Review</button>
+                </div>
+                <span class="compiler-console-hint">Output &amp; execution logs are stored in History.</span>
+              </div>
+
+              <button type="submit" class="btn-black compiler-run-btn" id="submit-btn">
+                <span id="submit-label">Send Request</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: HISTORY (Full Filterable & Searchable List) -->
+    <section class="view" id="view-activity" aria-labelledby="activity-heading" hidden>
+      <div class="glass-card activity-shell">
+        <div class="card-head-split">
+          <div>
+            <h1 id="activity-heading" class="card-title">History</h1>
+            <p class="card-subtitle" id="activity-subtitle">Select any request to inspect its execution or run it again.
+            </p>
+          </div>
+          <div class="head-nav-actions">
+            <button type="button" class="btn-glass" id="activity-refresh-btn">Refresh</button>
+            <button type="button" class="btn-black btn-black--sm" id="activity-new-btn">Back to Compiler</button>
+          </div>
+        </div>
+
+        <div class="activity-toolbar">
+          <div class="seg-track seg-track--auto" id="filter-track" role="tablist" aria-label="Filter requests">
+            <div class="seg-thumb seg-thumb--dark" id="filter-thumb" aria-hidden="true"></div>
+            <button type="button" class="seg-btn is-active" data-filter="all" role="tab"
+              aria-selected="true">All</button>
+            <button type="button" class="seg-btn" data-filter="active" role="tab" aria-selected="false">In
+              Progress</button>
+            <button type="button" class="seg-btn" data-filter="done" role="tab" aria-selected="false">Done</button>
+            <button type="button" class="seg-btn" data-filter="review" role="tab" aria-selected="false">Needs
+              Review</button>
+          </div>
+
+          <div class="search-box">
+            <input type="search" id="search-input" class="glass-input glass-input--pill"
+              placeholder="Search by title or reference ID" aria-label="Search by title or reference ID" />
+            <button type="button" class="btn-black btn-black--xs search-find-btn" id="lookup-btn" hidden>Find</button>
+          </div>
+        </div>
+
+        <div class="task-stack" id="activity-list"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: NEEDS REVIEW -->
+    <section class="view" id="view-review" aria-labelledby="review-heading" hidden>
+      <div class="glass-card activity-shell">
+        <div class="card-head-split">
+          <div>
+            <h1 id="review-heading" class="card-title">Needs Review</h1>
+            <p class="card-subtitle">Requests that could not finish automatically and are ready for your decision.</p>
+          </div>
+          <div class="head-nav-actions">
+            <button type="button" class="btn-glass" id="review-back-btn">Back to Compiler</button>
+          </div>
+        </div>
+
+        <div class="task-stack" id="review-list"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: REQUEST DETAIL -->
+    <section class="view" id="view-detail" aria-labelledby="detail-title" hidden>
+      <div class="glass-card detail-shell">
+        <div class="detail-nav-bar">
+          <button type="button" class="btn-glass" id="detail-back-btn">Back</button>
+          <button type="button" class="btn-glass tabular-nums" id="detail-copy-id">Copy Reference</button>
+        </div>
+
+        <div class="detail-header">
+          <span class="detail-category" id="detail-category">Request</span>
+          <h1 class="detail-title" id="detail-title">—</h1>
+          <span class="status-tag" id="detail-status-tag">Scheduled</span>
+        </div>
+
+        <div class="journey" aria-label="Request progress">
+          <div class="journey-track">
+            <div class="journey-fill" id="journey-fill"></div>
+          </div>
+          <div class="journey-step" id="step-scheduled">
+            <span class="journey-node">1</span>
+            <span class="journey-label">Scheduled</span>
+          </div>
+          <div class="journey-step" id="step-working">
+            <span class="journey-node">2</span>
+            <span class="journey-label">Working</span>
+          </div>
+          <div class="journey-step" id="step-outcome">
+            <span class="journey-node">3</span>
+            <span class="journey-label" id="step-outcome-label">Done</span>
+          </div>
+        </div>
+
+        <div class="detail-statement" id="detail-statement-box">
+          <p class="detail-statement-text" id="detail-statement-text"></p>
+        </div>
+
+        <dl class="detail-facts">
+          <div class="fact-item">
+            <dt>Created</dt>
+            <dd class="tabular-nums" id="fact-created">—</dd>
+          </div>
+          <div class="fact-item">
+            <dt>Time taken</dt>
+            <dd class="tabular-nums" id="fact-duration">—</dd>
+          </div>
+          <div class="fact-item">
+            <dt>Reference</dt>
+            <dd class="tabular-nums" id="fact-reference">—</dd>
+          </div>
+          <div class="fact-item">
+            <dt>Outcome</dt>
+            <dd id="fact-outcome">—</dd>
+          </div>
+        </dl>
+
+        <div class="detail-actions">
+          <button type="button" class="btn-glass" id="detail-edit-btn">Edit &amp; Resend</button>
+          <button type="button" class="btn-black" id="detail-retry-btn" hidden>Try Again</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Floating Dark-Glass Toast Feedback -->
+  <div class="toast-region" aria-live="polite" aria-atomic="true">
+    <div class="toast" id="toast" hidden>
+      <span class="toast-text" id="toast-text"></span>
+      <button type="button" class="toast-action" id="toast-action" hidden></button>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+
+</html>
