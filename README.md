@@ -8,22 +8,26 @@
 ![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.0%20async-D71F00?style=for-the-badge&logo=sqlalchemy&logoColor=white)
 ![k6](https://img.shields.io/badge/k6-Load%20Testing-7D64FF?style=for-the-badge&logo=k6&logoColor=white)
 
-AsyncZ is a durable, horizontally scalable background job queue built on FastAPI, Redis, and PostgreSQL. It accepts job submissions over HTTP and processes them asynchronously — the client gets a 202 immediately and polls for results. It exists to solve the specific problem of tasks that are too slow to run in a request/response cycle (LLM calls, report generation, file processing) but must not be silently dropped if a process dies mid-execution.
+AsyncZ is a durable, horizontally scalable background job queue built with FastAPI, Redis (ARQ), and PostgreSQL. Clients submit jobs over HTTP, get a `202 Accepted` back right away, and poll for the result.
 
 ---
 
-## The Problem
+## Why I Built This
 
-When a web service needs to do work that takes more than a few hundred milliseconds — sending email, generating PDFs, calling an external API — the standard mistake is to do it synchronously in the HTTP handler. This blocks the thread, the user waits, and if the server restarts the work is lost. In-process queues (asyncio.Queue, a simple list) solve the latency problem but not the durability problem: the queue dies with the process.
+When an endpoint needs to do slow work — sending emails, generating PDFs, calling an LLM — running it inline blocks the request. Moving it to an in-process queue like `asyncio.Queue` fixes the latency, but if the server restarts, every pending job is gone.
 
-The design requirement here was: a job submitted at time T must eventually complete even if every process crashes between T and T+1m. That requires the queue to live outside the application process (Redis), the job state to be persisted to disk before the worker touches it (PostgreSQL), and a mechanism to detect and recover workers that die mid-execution (heartbeats + zombie recovery cron).
+The goal here was simple: a job accepted at time $T$ should still finish even if every process crashes between $T$ and $T + 1\text{m}$. That means:
+1. Persisting job state to PostgreSQL *before* touching the queue.
+2. Keeping the queue in Redis outside the API process.
+3. Tracking worker health with heartbeats and a zombie-recovery cron so crashed workers don't leave jobs stuck in `processing`.
 
 ---
 
-## Architecture
- <img width="1504" height="730" alt="image" src="https://github.com/user-attachments/assets/36231d82-3bfb-41e6-88fd-487a0bbfba8f" />
+## How It Works
 
-```
+<img width="1504" height="730" alt="AsyncZ Architecture" src="https://github.com/user-attachments/assets/36231d82-3bfb-41e6-88fd-487a0bbfba8f" />
+
+```text
 Client
   │
   ▼
@@ -52,25 +56,19 @@ Worker-1     Worker-2   ... Worker-N    (scale with --scale worker=N)
      └─ Re-enqueue (zombie recovery)
 ```
 
-**Key design decisions:**
+### Design Choices
 
-- **PostgreSQL as the source of truth, not Redis.** The job row is written to Postgres before it is pushed to Redis. If the API crashes between step 1 and 2, the job is in the DB with status `queued` and can be re-enqueued by ops. If Redis were the source of truth and the push failed, the job would be lost silently.
-
-- **Redis (ARQ) over RabbitMQ/SQS for the queue.** The stack already requires Redis for ARQ's worker coordination. Adding a second broker (Rabbit, SQS) would introduce an unnecessary operational dependency at this scale. ARQ's sorted-set queue gives at-least-once delivery guarantees sufficient for the target use case.
-
-- **Heartbeat + zombie cron instead of ARQ's built-in job timeout.** ARQ's `job_timeout` kills a job after N seconds regardless of progress. For long-running tasks (LLM calls that take 45s) this would cause spurious failures. The heartbeat model lets a job run as long as it keeps writing. A 60-second silence window is the actual timeout, and the worker that notices it re-enqueues rather than discarding.
-
-- **ARQ's `enqueue_job` over raw `LPUSH/BRPOP`.** Both have sub-millisecond latency, so latency was not the deciding factor. ARQ's `enqueue_job` uses a Redis sorted set internally, which gives job scheduling, natural deduplication, and a shared re-enqueue interface that both the API and the worker use identically (`ctx["redis"].enqueue_job(...)` for retries). Building the equivalent on raw `LPUSH/BRPOP` would require reimplementing the sorted-set scheduling, a blocking pop loop, and retry re-enqueue separately — all code that ARQ already maintains. Staying within the ARQ ecosystem trades raw control for operational consistency.
-
-- **Idempotency key enforced at the DB level, not application level.** A `UNIQUE` constraint on `idempotency_key` in PostgreSQL catches duplicate submissions even under concurrent load (two requests with the same key that both pass the pre-check simultaneously will have one fail the constraint; the handler catches `IntegrityError` and returns 409).
-
-- **`JobExecutionLog` as a separate audit table.** Each attempt (original + retries) gets its own log row with `started_at`, `finished_at`, `error_message`, and `worker_id`. This means post-mortem debugging doesn't require reconstructing a timeline from application logs.
+- **PostgreSQL as the source of truth.** The job row is written to Postgres before it's pushed to Redis. If the API crashes between those two steps, the job is still in the DB as `queued` and can be re-enqueued.
+- **Redis + ARQ instead of RabbitMQ/SQS.** Redis was already needed for worker coordination, so using ARQ's sorted-set queue avoids running a second broker. `enqueue_job` also gives scheduling, deduplication, and a unified retry interface (`ctx["redis"].enqueue_job(...)`).
+- **Heartbeats over fixed timeouts.** ARQ's built-in `job_timeout` kills a job after $N$ seconds even if it's still making progress. Instead, workers send a heartbeat every 10s; a 60s silence window triggers zombie recovery.
+- **DB-level idempotency.** A `UNIQUE` constraint on `idempotency_key` in PostgreSQL handles concurrent duplicate submissions atomically — catching `IntegrityError` and returning `409`.
+- **Separate `JobExecutionLog` table.** Every attempt (initial run + retries) gets its own row with `started_at`, `finished_at`, `error_message`, and `worker_id` for easier debugging.
 
 ---
 
 ## Quick Start
 
-No `.env` file needed — all credentials are baked into `docker-compose.yml` for local development. If you want to override them, copy `.env.example` and edit before running.
+All local credentials are already configured in `docker-compose.yml` (copy `.env.example` to `.env` if you want to override them).
 
 ```bash
 git clone <your-repo-url>
@@ -78,7 +76,7 @@ cd AsyncZ
 docker compose up --build --scale worker=5
 ```
 
-The API is now at `http://localhost:8000`. Submit a job:
+Submit a job:
 
 ```bash
 curl -s -X POST http://localhost:8000/jobs \
@@ -86,7 +84,6 @@ curl -s -X POST http://localhost:8000/jobs \
   -d '{"payload": {"task": "email_send", "user_id": 42}}' | python -m json.tool
 ```
 
-Expected response:
 ```json
 {
     "job_id": "a1b2c3d4-...",
@@ -94,36 +91,34 @@ Expected response:
 }
 ```
 
-Poll for completion:
+Poll for status:
+
 ```bash
 curl -s http://localhost:8000/jobs/<job_id> | python -m json.tool
 ```
 
-OpenAPI docs: `http://localhost:8000/docs`
+Interactive Swagger docs are available at `http://localhost:8000/docs`.
 
 ---
 
-## Proof It Works
+## Load Test & Metrics
 
-### Load test
-
-Run against the live stack (k6 runs inside Docker on the same network as the API):
+Run `tests/load_test.js` against the live stack using k6 inside Docker (`constant-arrival-rate` executor, 1,500 req/s target, 30s duration, up to 5,000 VUs):
 
 ```bash
 docker compose run --rm k6 run /tests/load_test.js
 ```
 
-Script: `tests/load_test.js` — `constant-arrival-rate` executor, 1,500 req/s target, 30s duration, up to 5,000 VUs.
+**Results (Windows, Docker Desktop, WSL2):**
 
-**Results on a developer machine (Windows, Docker Desktop, WSL2):**
-```
+```text
 checks_succeeded:  100.00%   21131 out of 21131
 http_req_failed:     0.00%      0 out of 21131
 http_reqs:           21131      311 req/s sustained
 http_req_duration:    p95=20.86s   (target threshold: p95<500ms — FAILED, due to max_connection_poolout)
 ```
 
-**Post-test database metrics** (run after workers drain the queue):
+**Post-test database metrics (after workers drained the queue):**
 
 ```sql
 -- Connect: docker exec -it asyncz-db-1 psql -U postgres -d asyncz
@@ -147,72 +142,37 @@ FROM jobs WHERE status='completed' GROUP BY worker_id;
 -- Near-uniform distribution across 5 workers: 4131–4222 jobs each
 ```
 
-> **Honest read of these numbers:** the system achieved 100% completion with zero retries and near-uniform work distribution across workers — the queue, worker pool, and DB-write path are correct under this load. But throughput is capped at ~176 req/s against a 1,500 req/s target, and `http_req_duration` p95 is 21.36s — meaning `POST /jobs` is not returning "immediately" as designed once load rises. This is a real bottleneck, not a WSL2/network artifact: the latency spread (min 395ms, max 23.5s) is the signature of requests queueing for a limited resource, not a flat network tax. Root cause not yet isolated — leading suspects are DB connection pool size and the single (unscaled) API container. `docker stats` and `pg_stat_activity` checks are the next step before this number should be treated as a ceiling rather than a symptom.
->
-> Also note: `_execute_payload` currently simulates work with `asyncio.sleep` rather than real task execution, so this test measures queue/DB/retry throughput, not real job-processing throughput under production workloads.
+**Takeaway:** The queue, worker pool, and DB-write path held up with 100% completion, zero retries, and even distribution across all 5 workers. However, sustained throughput topped out at 311 req/s (vs. the 1,500 req/s target) and `p95` latency hit 20.86s, meaning `POST /jobs` is queueing under heavy load. The likely bottlenecks are DB connection pool limits (`max_connection_poolout`) and running a single unscaled API container. Also note that `_execute_payload` currently simulates work with `asyncio.sleep`, so this benchmarks queue/DB overhead rather than real CPU/IO-bound tasks.
 
 ---
 
 ## Tech Stack
 
-| Component | Choice | Why |
+| Component | Choice | Notes |
 |---|---|---|
-| **API** | ![FastAPI](https://img.shields.io/badge/-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white) uvicorn (4 workers) | Async-native; 4 uvicorn processes match Docker Desktop's ~4 allocated vCPUs — confirmed 4.4× throughput gain vs. single process in load tests |
-| **Queue** | ![Redis](https://img.shields.io/badge/-Redis-DC382D?style=flat-square&logo=redis&logoColor=white) via ARQ | At-least-once delivery using Redis sorted sets. Redis was already required for ARQ worker coordination; adding a second broker (Rabbit, SQS) was unjustified complexity at this scale |
-| **Worker** | ARQ worker process | Handles worker lifecycle, Redis pub/sub, and concurrent job slots (`max_jobs=10`). Scales horizontally with `--scale worker=N` |
-| **Persistence** | ![PostgreSQL](https://img.shields.io/badge/-PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white) 15 + asyncpg | Job state must survive process restarts. PostgreSQL's `UNIQUE` constraint enforces idempotency atomically under concurrent load — an application-layer check cannot guarantee this |
-| **ORM** | ![SQLAlchemy](https://img.shields.io/badge/-SQLAlchemy-D71F00?style=flat-square&logo=sqlalchemy&logoColor=white) 2.0 async | `async_sessionmaker` + `asyncpg` driver allows non-blocking DB I/O on the same event loop as the HTTP server — no thread-pool overhead per request |
-| **Schema** | SQLAlchemy `create_all` | Acceptable for a self-contained project. Alembic would be added before any schema change in a team environment where multiple engineers touch the DB |
-| **Runtime** | ![Docker](https://img.shields.io/badge/-Docker-2496ED?style=flat-square&logo=docker&logoColor=white) Compose | Entire stack (API, workers, Redis, Postgres) runs identically on any machine with Docker installed — no local dependency setup required |
-
----
-
-## Known Limitations
-
-- **No connection pooler (PgBouncer).** PostgreSQL holds a server process per active connection. At high scale, adding PgBouncer in transaction-pooling mode would cut Postgres memory consumption significantly. Currently mitigated by setting `DB_POOL_SIZE` per container type via environment variables in `docker-compose.yml`.
-
-- **Zombie recovery does a table scan.** `recover_zombie_jobs` filters on `(status, heartbeat_at)` without a composite index. This becomes the slowest query in the system at millions of rows. Fix: `CREATE INDEX ON jobs (status, heartbeat_at)`.
-
-- **DLQ is not durable.** Dead Letter Queue entries live in a Redis list capped at 1,000 entries. A Redis flush drops this history entirely. For production, DLQ entries should also be written to a `dead_jobs` table in PostgreSQL.
-
-- **`_execute_payload` is a stub.** The worker simulates work with `asyncio.sleep`. Integrating real business logic (HTTP calls to external APIs, file I/O) will expose failure modes — network timeouts, partial writes — that the current generic retry loop may need to handle per-task-type.
-
-- **Single API container by default.** The `api` service is not scaled in `docker-compose.yml`. HTTP throughput is bounded by one API container. Load testing shows this caps sustained throughput well below the queue/worker layer's actual capacity. To scale the API horizontally, add `--scale api=N` with an nginx load balancer in front, or deploy to an orchestrator (Kubernetes, ECS) that handles routing.
+| **API** | FastAPI + uvicorn (4 workers) | Async-native; 4 processes match Docker Desktop's ~4 allocated vCPUs |
+| **Queue** | Redis + ARQ | At-least-once delivery via Redis sorted sets |
+| **Worker** | ARQ worker process | `max_jobs=10` per worker; scales horizontally with `--scale worker=N` |
+| **Database** | PostgreSQL 15 + asyncpg | Durable job state + atomic `UNIQUE` idempotency enforcement |
+| **ORM** | SQLAlchemy 2.0 (async) | Non-blocking DB I/O on the same event loop as FastAPI |
+| **Schema** | `create_all` | Simple for a standalone project; would swap to Alembic for team migrations |
+| **Runtime** | Docker Compose | Runs the full stack identically without local dependency setup |
 
 ---
 
 ## API Reference
 
-Full interactive docs at `http://localhost:8000/docs` (Swagger UI).
+- **`POST /jobs`** — Submit a job (`payload`, optional `max_retries`, optional `idempotency_key`). Returns `202` with `job_id` and `status`, or `409` if `idempotency_key` already exists.
+- **`GET /jobs/{job_id}`** — Poll job status (`queued | processing | completed | dead`).
+- **`GET /health`** — Check DB/Redis connectivity and current DLQ depth.
+- **`GET /dlq`** — Inspect up to 1,000 permanently failed jobs with payload, retry count, and last error.
 
-### `POST /jobs`
-Submit a new job. Returns immediately with 202.
+---
 
-```bash
-curl -X POST http://localhost:8000/jobs \
-  -H "Content-Type: application/json" \
-  -d '{
-    "payload": {"task": "pdf_generate", "user_id": 99},
-    "max_retries": 3,
-    "idempotency_key": "550e8400-e29b-41d4-a716-446655440000"
-  }'
-```
+## Known Limitations
 
-Response `202`:
-```json
-{"job_id": "...", "status": "queued"}
-```
-
-Response `409` (duplicate idempotency key):
-```json
-{"detail": {"error": "duplicate_idempotency_key", "job_id": "...", "status": "completed"}}
-```
-
-### `GET /jobs/{job_id}`
-Poll job status. Values: `queued | processing | completed | dead`.
-
-### `GET /health`
-Returns DB + Redis connectivity and current DLQ depth. A growing `dlq_length` means job execution is broken.
-
-### `GET /dlq`
-Returns up to 1,000 permanently failed jobs with payload, retry count, and last error message.
+- **No PgBouncer:** Postgres holds a server process per connection. `DB_POOL_SIZE` is tuned per container in `docker-compose.yml`, but high scale would need PgBouncer in transaction-pooling mode.
+- **Unindexed zombie recovery query:** `recover_zombie_jobs` filters on `(status, heartbeat_at)` without a composite index, which will slow down at millions of rows. Fix: `CREATE INDEX ON jobs (status, heartbeat_at);`.
+- **In-memory DLQ:** Dead Letter Queue entries live in a Redis list capped at 1,000 items. A Redis flush drops them; production should persist them to a `dead_jobs` table.
+- **Stubbed execution:** `_execute_payload` uses `asyncio.sleep`. Real external calls will need per-task-type timeout and error handling.
+- **Single API container:** `docker-compose.yml` runs one `api` container by default. Scaling HTTP throughput requires `--scale api=N` behind a load balancer (e.g., nginx).
